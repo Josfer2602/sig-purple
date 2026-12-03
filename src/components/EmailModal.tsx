@@ -58,10 +58,14 @@ export const EmailModal: React.FC<Props> = ({
     setIsSending(true);
     try {
       const htmlBody = body.replace(/\n/g, '<br/>');
-      
+      const token = localStorage.getItem('token');
+
       const res = await fetch(`${API_URL}/email/send`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
         body: JSON.stringify({
           to,
           subject,

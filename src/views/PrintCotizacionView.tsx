@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import type { Quote } from '../types/quote';
 import { API_URL } from '../utils/apiUrl';
 import { buildQuoteClientUrl } from '../utils/clientLinks';
@@ -17,22 +17,13 @@ export const PrintCotizacionView: React.FC<PrintCotizacionViewProps> = ({ quoteI
   const [proyectos, setProyectos] = useState<any[]>([]);
   const [copied, setCopied] = useState(false);
 
-  const fetchQuote = useCallback(async (targetId = quoteId, silent = false) => {
+  const fetchQuote = useCallback(async (targetId = quoteId, silent = false, explicitTarget = false) => {
     if (!silent) setLoading(true);
     try {
-      // 1. Cargar diccionarios si aún no están cargados
-      try {
-        const [cRes, pRes] = await Promise.all([
-          fetch(`${API_URL}/clientes`),
-          fetch(`${API_URL}/proyectos`)
-        ]);
-        if (cRes.ok) setClientes(await cRes.json());
-        if (pRes.ok) setProyectos(await pRes.json());
-      } catch (err) {
-        console.error("Failed to load dictionaries", err);
-      }
+      const token = localStorage.getItem('token') || '';
+      const authHeaders: Record<string, string> = token ? { 'Authorization': `Bearer ${token}` } : {};
 
-      // 2. Usar localStorage para renderizado inicial rápido solo como previsualización inmediata
+      // 1. Usar localStorage para renderizado inicial rápido solo como previsualización inmediata
       if (!silent) {
         const localData = localStorage.getItem('printQuoteData');
         if (localData) {
@@ -46,62 +37,100 @@ export const PrintCotizacionView: React.FC<PrintCotizacionViewProps> = ({ quoteI
         }
       }
 
-      // 3. Obtener cotización individual y resolver versión más reciente desde el backend
+      // 2. Obtener cotización desde el endpoint público (funciona sin sesión para links compartidos y PDF)
       const urlParams = new URLSearchParams(window.location.search);
-      const forcedVersion = urlParams.get('v') || urlParams.get('version');
-      const versionQuery = forcedVersion ? `&version=${forcedVersion}` : '';
+      const forcedVersion = explicitTarget ? null : (urlParams.get('v') || urlParams.get('version'));
+      const queryParams = explicitTarget
+        ? `latest=false&_t=${Date.now()}`
+        : `latest=true${forcedVersion ? `&version=${encodeURIComponent(forcedVersion)}` : ''}&_t=${Date.now()}`;
 
       let foundQuote: any = null;
       let versionsList: any[] = [];
 
       try {
-        const singleRes = await fetch(`${API_URL}/quotes/${targetId}?latest=true${versionQuery}&_t=${Date.now()}`, {
+        const publicRes = await fetch(`${API_URL}/quotes/public/${encodeURIComponent(targetId)}?${queryParams}`, {
           cache: 'no-store'
         });
-        if (singleRes.ok) {
-          const singleData = await singleRes.json();
-          if (singleData && singleData.id) {
-            foundQuote = singleData;
-            if (Array.isArray(singleData.availableVersions)) {
-              versionsList = singleData.availableVersions;
+        if (publicRes.ok) {
+          const publicData = await publicRes.json();
+          if (publicData && publicData.id) {
+            foundQuote = publicData;
+            if (Array.isArray(publicData.availableVersions)) {
+              versionsList = publicData.availableVersions;
             }
           }
         }
       } catch (e) {
-        console.warn('Error fetching single quote, falling back to full list', e);
+        console.warn('Error fetching public quote, checking authenticated fallback', e);
       }
 
-      // Fallback a lista completa de cotizaciones si el endpoint individual no respondió
-      if (!foundQuote) {
-        const res = await fetch(`${API_URL}/quotes?_t=${Date.now()}`, { cache: 'no-store' });
-        if (!res.ok) throw new Error('Error al cargar cotizaciones');
-        const data = await res.json();
+      // 3. Fallback autenticado si hay sesión activa (ej. borradores/plantillas o servidores sin endpoint público)
+      if (!foundQuote && token) {
+        try {
+          const [cRes, pRes] = await Promise.all([
+            fetch(`${API_URL}/clientes`, { headers: authHeaders }),
+            fetch(`${API_URL}/proyectos`, { headers: authHeaders })
+          ]);
+          if (cRes.ok) setClientes(await cRes.json());
+          if (pRes.ok) setProyectos(await pRes.json());
+        } catch (err) {
+          console.error('Failed to load dictionaries', err);
+        }
 
-        if (Array.isArray(data)) {
-          const initialTarget = data.find((q: any) => q.id === targetId || q.projectId === targetId);
-          if (initialTarget) {
-            const siblingQuotes = data.filter((q: any) => {
-              if (q.isTemplate) return false;
-              if (initialTarget.projectId && q.projectId) {
-                return q.projectId === initialTarget.projectId;
+        try {
+          const singleRes = await fetch(`${API_URL}/quotes/${encodeURIComponent(targetId)}?${queryParams}`, {
+            headers: authHeaders,
+            cache: 'no-store'
+          });
+          if (singleRes.ok) {
+            const singleData = await singleRes.json();
+            if (singleData && singleData.id) {
+              foundQuote = singleData;
+              if (Array.isArray(singleData.availableVersions)) {
+                versionsList = singleData.availableVersions;
               }
-              return q.client === initialTarget.client && q.requirement === initialTarget.requirement;
-            });
+            }
+          }
+        } catch (e) {
+          console.warn('Error fetching authenticated single quote, falling back to full list', e);
+        }
 
-            siblingQuotes.sort((a: any, b: any) => (Number(b.version) || 1) - (Number(a.version) || 1));
-            versionsList = siblingQuotes.map((q: any) => ({
-              id: q.id,
-              version: q.version,
-              date: q.date,
-              status: q.status,
-              requirement: q.requirement
-            }));
+        if (!foundQuote) {
+          const res = await fetch(`${API_URL}/quotes?_t=${Date.now()}`, {
+            headers: authHeaders,
+            cache: 'no-store'
+          });
+          if (!res.ok) throw new Error('Error al cargar cotizaciones');
+          const data = await res.json();
 
-            if (forcedVersion) {
-              const exact = siblingQuotes.find((q: any) => String(q.version) === forcedVersion);
-              foundQuote = exact || initialTarget;
-            } else {
-              foundQuote = siblingQuotes.length > 0 ? siblingQuotes[0] : initialTarget;
+          if (Array.isArray(data)) {
+            const initialTarget = data.find((q: any) => q.id === targetId || q.projectId === targetId);
+            if (initialTarget) {
+              const siblingQuotes = data.filter((q: any) => {
+                if (q.isTemplate) return false;
+                if (initialTarget.projectId && q.projectId) {
+                  return q.projectId === initialTarget.projectId;
+                }
+                return q.client === initialTarget.client && q.requirement === initialTarget.requirement;
+              });
+
+              siblingQuotes.sort((a: any, b: any) => (Number(b.version) || 1) - (Number(a.version) || 1));
+              versionsList = siblingQuotes.map((q: any) => ({
+                id: q.id,
+                version: q.version,
+                date: q.date,
+                status: q.status,
+                requirement: q.requirement
+              }));
+
+              if (forcedVersion) {
+                const exact = siblingQuotes.find((q: any) => String(q.version) === forcedVersion);
+                foundQuote = exact || initialTarget;
+              } else if (explicitTarget) {
+                foundQuote = initialTarget;
+              } else {
+                foundQuote = siblingQuotes.length > 0 ? siblingQuotes[0] : initialTarget;
+              }
             }
           }
         }
@@ -136,26 +165,45 @@ export const PrintCotizacionView: React.FC<PrintCotizacionViewProps> = ({ quoteI
     }
   }, [quoteId]);
 
+  const activeQuoteIdRef = useRef<string>(quoteId);
+
+  useEffect(() => {
+    activeQuoteIdRef.current = quote?.id || quoteId;
+  }, [quote?.id, quoteId]);
+
   useEffect(() => {
     fetchQuote();
+  }, [fetchQuote]);
 
+  useEffect(() => {
     // Auto-actualizar silenciosamente al volver a enfocar la ventana para ver cambios al instante
-    const handleFocus = () => fetchQuote(quoteId, true);
+    const handleFocus = () => fetchQuote(activeQuoteIdRef.current || quoteId, true, true);
     window.addEventListener('focus', handleFocus);
     return () => window.removeEventListener('focus', handleFocus);
   }, [fetchQuote, quoteId]);
 
   const getClientName = useCallback((id: string) => {
+    const qAny = quote as any;
+    if (qAny?.clientName) return qAny.clientName;
     if (!id) return '';
     const c = clientes.find((c: any) => c.id === id);
-    return c ? c.empresa : id;
-  }, [clientes]);
+    if (c?.empresa) return c.empresa;
+    const urlClient = new URLSearchParams(window.location.search).get('cliente');
+    if (urlClient && id === quote?.client) return urlClient;
+    return id;
+  }, [clientes, quote]);
 
   const getProjectName = useCallback((id: string) => {
+    const qAny = quote as any;
+    if (qAny?.projectName) return qAny.projectName;
     if (!id) return '';
     const p = proyectos.find((p: any) => p.id === id);
-    return p ? p.nombre : id;
-  }, [proyectos]);
+    if (p?.nombre) return p.nombre;
+    if (quote?.requirement) return quote.requirement;
+    const urlProj = new URLSearchParams(window.location.search).get('proyecto');
+    if (urlProj) return urlProj;
+    return id;
+  }, [proyectos, quote]);
 
   // Sincronizar título de página y URL amigable con cliente, proyecto y versión
   useEffect(() => {
@@ -176,7 +224,10 @@ export const PrintCotizacionView: React.FC<PrintCotizacionViewProps> = ({ quoteI
   if (error) return <div style={{ padding: '2rem', textAlign: 'center', color: 'red' }}>Error: {error}</div>;
   if (!quote) return null;
 
-  const totals = computeQuoteTotals(quote);
+  const qAny = quote as any;
+  const totals = qAny.computedTotals
+    ? { ...qAny.computedTotals, providerCostMap: new Map<string, number>() }
+    : computeQuoteTotals(quote);
   const cur = quote.currency === 'USD' ? '$' : 'S/';
   const igvAmount = totals.finalTotalClient * 0.18;
   const totalWithIgv = totals.finalTotalClient * 1.18;
@@ -190,6 +241,14 @@ export const PrintCotizacionView: React.FC<PrintCotizacionViewProps> = ({ quoteI
     <div className="print-container" style={{ backgroundColor: '#555', minHeight: '100vh', padding: '40px 20px', display: 'flex', justifyContent: 'center' }}>
       <style>{`
         @media print {
+          .no-print {
+            display: none !important;
+          }
+          .print-container {
+            background-color: white !important;
+            padding: 0 !important;
+            min-height: auto !important;
+          }
           thead {
             display: table-row-group;
           }
@@ -233,7 +292,7 @@ export const PrintCotizacionView: React.FC<PrintCotizacionViewProps> = ({ quoteI
                   <select
                     className="no-print"
                     value={quote.id}
-                    onChange={(e) => fetchQuote(e.target.value)}
+                    onChange={(e) => fetchQuote(e.target.value, false, true)}
                     style={{
                       backgroundColor: 'rgba(255, 255, 255, 0.2)',
                       color: 'white',
@@ -290,10 +349,16 @@ export const PrintCotizacionView: React.FC<PrintCotizacionViewProps> = ({ quoteI
                     </td>
                   </tr>
                   {(cat.items || []).map((item) => {
-                    const { totalClient: itemTotalClient, unitClientCost: clientUnitCost } = computeQuoteItemFinancials(
-                      item,
-                      totals.providerCostMap
-                    );
+                    const itemAny = item as any;
+                    const hasComputed =
+                      typeof itemAny.computedTotalClient === 'number' &&
+                      typeof itemAny.computedUnitClientCost === 'number';
+                    const { totalClient: itemTotalClient, unitClientCost: clientUnitCost } = hasComputed
+                      ? {
+                          totalClient: itemAny.computedTotalClient,
+                          unitClientCost: itemAny.computedUnitClientCost
+                        }
+                      : computeQuoteItemFinancials(item, totals.providerCostMap);
 
                     return (
                       <tr key={item.id}>
@@ -401,7 +466,7 @@ export const PrintCotizacionView: React.FC<PrintCotizacionViewProps> = ({ quoteI
           {copied ? '✅ ¡Copiado!' : '🔗 Copiar Link'}
         </button>
         <button
-          onClick={() => fetchQuote(quote.id)}
+          onClick={() => fetchQuote(quote.id, false, true)}
           style={{ backgroundColor: '#374151', color: 'white', border: 'none', padding: '10px 16px', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer', boxShadow: '0 4px 12px rgba(0,0,0,0.2)', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px' }}
           title="Recargar última información desde el servidor"
         >

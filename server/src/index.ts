@@ -2277,32 +2277,27 @@ app.put('/api/quotes/:id', authenticateToken, async (req: any, res: any) => {
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
-// Obtener cotización individual (resuelve automáticamente a la versión más reciente si no se especifica otra)
-app.get('/api/quotes/:id', authenticateToken, async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { latest, version } = req.query;
-
-    const target = await (prisma.quote as any).findFirst({
-      where: {
-        OR: [{ id: id }, { projectId: id }]
-      },
-      include: {
-        categories: {
-          include: {
-            items: {
-              include: { subItems: true }
-            }
+// Helper compartido para resolver una cotización objetivo, sus versiones hermanas y la versión seleccionada
+async function resolveQuoteWithSiblings(id: string, latestParam?: any, versionParam?: any) {
+  const target = await (prisma.quote as any).findFirst({
+    where: {
+      OR: [{ id }, { projectId: id }]
+    },
+    include: {
+      categories: {
+        include: {
+          items: {
+            include: { subItems: true }
           }
         }
       }
-    });
-
-    if (!target) {
-      return res.status(404).json({ error: 'Cotización no encontrada' });
     }
+  });
 
-    // Buscar todas las versiones hermanas (mismo proyecto o mismo cliente+requerimiento)
+  if (!target) return null;
+
+  let allSiblingQuotes: any[] = [target];
+  if (!target.isTemplate) {
     const siblingFilter: any = { isTemplate: false };
     if (target.projectId) {
       siblingFilter.projectId = target.projectId;
@@ -2311,7 +2306,7 @@ app.get('/api/quotes/:id', authenticateToken, async (req, res) => {
       siblingFilter.requirement = target.requirement;
     }
 
-    const allSiblingQuotes = await (prisma.quote as any).findMany({
+    const foundSiblings = await (prisma.quote as any).findMany({
       where: siblingFilter,
       orderBy: { version: 'desc' },
       include: {
@@ -2324,28 +2319,180 @@ app.get('/api/quotes/:id', authenticateToken, async (req, res) => {
         }
       }
     });
+    if (foundSiblings.length > 0) {
+      allSiblingQuotes = foundSiblings;
+    }
+  }
 
-    let selectedQuote = target;
-    if (version) {
-      const exact = allSiblingQuotes.find((q: any) => String(q.version) === String(version));
+  let selectedQuote = target;
+  if (versionParam !== undefined && versionParam !== '') {
+    if (String(target.version) === String(versionParam)) {
+      selectedQuote = target;
+    } else {
+      const exact = allSiblingQuotes.find((q: any) => String(q.version) === String(versionParam));
       if (exact) selectedQuote = exact;
-    } else if (latest === 'true') {
-      if (allSiblingQuotes.length > 0) {
-        selectedQuote = allSiblingQuotes[0];
-      }
-    } else if (latest === undefined) {
-      // Si el id buscado era un projectId, devolver la versión más reciente
-      if (target.id !== id && target.projectId === id) {
-        if (allSiblingQuotes.length > 0) {
-          selectedQuote = allSiblingQuotes[0];
+    }
+  } else if (latestParam === 'true') {
+    if (allSiblingQuotes.length > 0) {
+      selectedQuote = allSiblingQuotes[0];
+    }
+  } else if (latestParam === undefined) {
+    // Si el id buscado era un projectId, devolver la versión más reciente
+    if (target.id !== id && target.projectId === id && allSiblingQuotes.length > 0) {
+      selectedQuote = allSiblingQuotes[0];
+    }
+  }
+
+  return { target, selectedQuote, allSiblingQuotes };
+}
+
+// Serializa una cotización para vista cliente / enlace público sin exponer costos internos ni proveedores
+async function serializeQuoteForPublicView(selectedQuote: any, allSiblingQuotes: any[]) {
+  let clientName = '';
+  let projectName = '';
+
+  if (selectedQuote.projectId) {
+    const proj = await prisma.proyecto.findUnique({
+      where: { id: selectedQuote.projectId },
+      include: { cliente: true }
+    });
+    if (proj) {
+      if (proj.nombre) projectName = proj.nombre;
+      if (proj.cliente?.empresa) clientName = proj.cliente.empresa;
+    }
+  }
+
+  if (!clientName && selectedQuote.client) {
+    const cl = await prisma.cliente.findUnique({
+      where: { id: selectedQuote.client },
+      select: { empresa: true }
+    });
+    clientName = cl?.empresa || selectedQuote.client;
+  }
+
+  const categories = selectedQuote.categories || [];
+  const providerCostMap = resolveQuoteItemProviderCostsServer(categories);
+  let subTotalClient = 0;
+
+  const publicCategories = categories.map((cat: any) => ({
+    id: cat.id,
+    name: cat.name,
+    items: (cat.items || []).map((item: any) => {
+      const itemId = item?.id ? String(item.id) : '';
+      const totalProvider = item?.isSpecial && itemId && providerCostMap.has(itemId)
+        ? providerCostMap.get(itemId)!
+        : (item.subItems || []).reduce(
+            (acc: number, sub: any) =>
+              acc +
+              (parseFloat(String(sub.unitCost || 0).replace(',', '.')) || 0) *
+                (parseFloat(String(sub.quantity || 0).replace(',', '.')) || 0) *
+                (parseFloat(String(sub.dates || 0).replace(',', '.')) || 0),
+            0
+          );
+      const qty = Math.max(1, parseFloat(String(item.quantity ?? 1).replace(',', '.')) || 1);
+      const dates = Math.max(1, parseFloat(String(item.dates ?? 1).replace(',', '.')) || 1);
+      const qtyDates = qty * dates;
+      const multPct = Number(item.internalMultiplierPercent) || 0;
+      const finPct = Number(item.financialExpensePercent) || 0;
+      const totalClient = Math.round(
+        totalProvider + totalProvider * (multPct / 100) + totalProvider * (finPct / 100)
+      );
+      const unitClientCost = qtyDates > 0 ? totalClient / qtyDates : 0;
+      subTotalClient += totalClient;
+
+      let parsedDetails: any = [];
+      if (Array.isArray(item.details)) {
+        parsedDetails = item.details;
+      } else if (typeof item.details === 'string') {
+        try {
+          const parsed = JSON.parse(item.details);
+          parsedDetails = Array.isArray(parsed) ? parsed : [];
+        } catch {
+          parsedDetails = [];
         }
       }
-      // Si el id era directamente el quote.id, selectedQuote se mantiene como target
+
+      return {
+        id: item.id,
+        name: item.name,
+        quantity: item.quantity,
+        dates: item.dates,
+        details: parsedDetails,
+        computedTotalClient: totalClient,
+        computedUnitClientCost: unitClientCost
+      };
+    })
+  }));
+
+  const feeAgencia = subTotalClient * 0.12;
+  const finalTotalClient = subTotalClient + feeAgencia;
+
+  return {
+    id: selectedQuote.id,
+    projectId: selectedQuote.projectId,
+    version: selectedQuote.version,
+    isTemplate: selectedQuote.isTemplate,
+    status: selectedQuote.status,
+    client: selectedQuote.client,
+    clientName: clientName || selectedQuote.client || '',
+    projectName: projectName || selectedQuote.requirement || '',
+    brand: selectedQuote.brand,
+    requirement: selectedQuote.requirement,
+    date: selectedQuote.date,
+    businessName: selectedQuote.businessName,
+    paymentConditions: selectedQuote.paymentConditions,
+    currency: selectedQuote.currency,
+    exchangeRate: selectedQuote.exchangeRate,
+    includeIgv: selectedQuote.includeIgv,
+    categories: publicCategories,
+    computedTotals: {
+      subTotalClient,
+      feeAgencia,
+      finalTotalClient
+    },
+    availableVersions: allSiblingQuotes.map((q: any) => ({
+      id: q.id,
+      version: q.version,
+      date: q.date,
+      status: q.status,
+      requirement: q.requirement
+    }))
+  };
+}
+
+// Endpoint público para vista de impresión PDF y enlaces compartidos de cotización (no requiere login)
+app.get('/api/quotes/public/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { latest, version } = req.query;
+    const resolved = await resolveQuoteWithSiblings(id, latest, version);
+
+    if (!resolved) {
+      return res.status(404).json({ error: 'Cotización no encontrada' });
+    }
+
+    const payload = await serializeQuoteForPublicView(resolved.selectedQuote, resolved.allSiblingQuotes);
+    res.json(payload);
+  } catch (err: any) {
+    console.error('Error en /api/quotes/public/:id:', err);
+    res.status(500).json({ error: err.message || 'Error al cargar la cotización pública' });
+  }
+});
+
+// Obtener cotización individual (resuelve automáticamente a la versión más reciente si no se especifica otra)
+app.get('/api/quotes/:id', authenticateToken, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { latest, version } = req.query;
+    const resolved = await resolveQuoteWithSiblings(id, latest, version);
+
+    if (!resolved) {
+      return res.status(404).json({ error: 'Cotización no encontrada' });
     }
 
     res.json({
-      ...selectedQuote,
-      availableVersions: allSiblingQuotes.map((q: any) => ({
+      ...resolved.selectedQuote,
+      availableVersions: resolved.allSiblingQuotes.map((q: any) => ({
         id: q.id,
         version: q.version,
         date: q.date,
