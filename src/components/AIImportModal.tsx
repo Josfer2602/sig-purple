@@ -81,8 +81,8 @@ export const AIImportModal: React.FC<AIImportModalProps> = ({ onClose, onApply }
         body: JSON.stringify({ text })
       });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Error del servidor');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Error del servidor (${res.status})`);
 
       // Mark all categories as expanded and all items as selected by default
       const initExpanded = new Set<number>(data.categories.map((_: any, i: number) => i));

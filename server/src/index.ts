@@ -54,12 +54,19 @@ const rawGeminiKey = (process.env.GEMINI_API_KEY || '').trim().replace(/^["']|["
 const ai = new GoogleGenAI({ apiKey: rawGeminiKey });
 
 const GEMINI_FAST_MODELS = [
-  'gemini-3-flash-preview',
-  'gemini-3.1-flash-lite-preview',
   'gemini-3.6-flash',
+  'gemini-3.5-flash',
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3-flash-preview',
+  'gemini-3.1-flash-lite-preview'
+];
+
+const MODELS_WITHOUT_THINKING_ZERO = new Set([
   'gemini-3.5-flash-lite',
   'gemini-flash-lite-latest'
-];
+]);
 
 const isValidGeminiKeyConfigured = (): boolean =>
   Boolean(rawGeminiKey && rawGeminiKey !== 'TU_CLAVE_AQUI' && rawGeminiKey.length >= 16);
@@ -67,35 +74,106 @@ const isValidGeminiKeyConfigured = (): boolean =>
 const GEMINI_MISSING_KEY_ERROR =
   'La API Key de Gemini no está configurada o es inválida en el servidor. Configura una GEMINI_API_KEY válida en las variables de entorno del backend.';
 
+const isTransientGeminiError = (err: any): boolean => {
+  const msg = String(err?.message || err || '');
+  return (
+    msg.includes('503') ||
+    msg.includes('429') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('high demand') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('overloaded')
+  );
+};
+
+const formatFriendlyGeminiError = (err: any, logLabel: string): Error => {
+  const msg = String(err?.message || err || '');
+  if (msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('high demand') || msg.includes('overloaded')) {
+    return new Error('Los servidores de Gemini están experimentando alta demanda temporal (503). Por favor intenta nuevamente en unos segundos.');
+  }
+  if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota')) {
+    return new Error('Se alcanzó temporalmente el límite de solicitudes de la API de Gemini (429). Intenta nuevamente en unos momentos.');
+  }
+  if (msg.toLowerCase().includes('abort') || msg.toLowerCase().includes('timeout')) {
+    return new Error('La IA tardó demasiado en responder debido a la congestión actual. Por favor intenta nuevamente.');
+  }
+  return err instanceof Error ? err : new Error(msg || `No se pudo obtener respuesta de Gemini (${logLabel}).`);
+};
+
 async function generateTextWithGeminiFallback(params: {
   contents: any;
   config?: Record<string, any>;
   timeoutMs?: number;
+  maxTotalMs?: number;
   logLabel: string;
 }): Promise<string> {
   let lastError: any = null;
-  const timeoutMs = params.timeoutMs ?? 20000;
+  const perAttemptMs = params.timeoutMs ?? 20000;
+  const maxTotalMs = params.maxTotalMs ?? 48000;
+  const startedAt = Date.now();
+  let sawTransient = false;
+
+  const tryModel = async (modelName: string, timeoutMs: number): Promise<string | null> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const reqConfig: Record<string, any> = { ...(params.config || {}) };
+    if (MODELS_WITHOUT_THINKING_ZERO.has(modelName) && reqConfig.thinkingConfig) {
+      delete reqConfig.thinkingConfig;
+    }
+    try {
+      const response = await Promise.race([
+        ai.models.generateContent({
+          model: modelName,
+          contents: params.contents,
+          config: {
+            ...reqConfig,
+            abortSignal: controller.signal
+          }
+        }),
+        new Promise<never>((_, reject) => {
+          controller.signal.addEventListener(
+            'abort',
+            () => reject(new Error(`Timeout (${Math.round(timeoutMs / 1000)}s) con ${modelName}`)),
+            { once: true }
+          );
+        })
+      ]);
+      return response?.text || null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   for (const modelName of GEMINI_FAST_MODELS) {
+    const remaining = maxTotalMs - (Date.now() - startedAt);
+    if (remaining < 4000) break;
     try {
-      const response = await ai.models.generateContent({
-        model: modelName,
-        contents: params.contents,
-        config: {
-          ...(params.config || {}),
-          abortSignal: AbortSignal.timeout(timeoutMs)
-        }
-      });
-      if (response?.text) {
-        return response.text;
-      }
+      const text = await tryModel(modelName, Math.min(perAttemptMs, remaining));
+      if (text) return text;
     } catch (err: any) {
       console.error(`[Gemini:${params.logLabel}] Error con ${modelName}:`, err?.message || err);
       lastError = err;
+      if (isTransientGeminiError(err)) sawTransient = true;
     }
   }
 
-  throw lastError || new Error(`No se pudo obtener respuesta de Gemini (${params.logLabel}).`);
+  // Segundo intento rápido sobre los modelos principales si hubo saturación transitoria (503/429)
+  if (sawTransient && Date.now() - startedAt < maxTotalMs - 8000) {
+    await new Promise((r) => setTimeout(r, 1200));
+    for (const modelName of ['gemini-3.6-flash', 'gemini-3.5-flash']) {
+      const remaining = maxTotalMs - (Date.now() - startedAt);
+      if (remaining < 4000) break;
+      try {
+        const text = await tryModel(modelName, Math.min(perAttemptMs, remaining));
+        if (text) return text;
+      } catch (err: any) {
+        console.error(`[Gemini:${params.logLabel}] Reintento error con ${modelName}:`, err?.message || err);
+        lastError = err;
+      }
+    }
+  }
+
+  throw formatFriendlyGeminiError(lastError, params.logLabel);
 }
 const app = express();
 app.set('trust proxy', 1);
@@ -5047,23 +5125,34 @@ Devuelve ÚNICAMENTE un objeto JSON válido con esta estructura exacta (sin mark
 
     const responseText = await generateTextWithGeminiFallback({
       logLabel: 'parse-text-ai',
-      timeoutMs: 25000,
+      timeoutMs: 32000,
+      maxTotalMs: 55000,
       contents: prompt,
       config: {
         temperature: 0.2,
-        responseMimeType: 'application/json'
+        responseMimeType: 'application/json',
+        thinkingConfig: { thinkingBudget: 0 }
       }
     });
 
     const rawText = responseText;
-    // Strip any accidental markdown code fences
-    const cleaned = rawText.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
+    // Strip any accidental markdown code fences & extract outermost JSON object
+    let cleaned = rawText.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      cleaned = cleaned.slice(firstBrace, lastBrace + 1);
+    }
 
     let parsed: any;
     try {
       parsed = JSON.parse(cleaned);
     } catch {
-      return res.status(500).json({ error: 'La IA devolvió un formato inválido. Intenta con un texto más detallado.' });
+      try {
+        parsed = JSON.parse(cleaned.replace(/,\s*([}\]])/g, '$1'));
+      } catch {
+        return res.status(500).json({ error: 'La IA devolvió un formato inválido. Intenta con un texto más detallado.' });
+      }
     }
 
     if (!parsed.categories || !Array.isArray(parsed.categories)) {

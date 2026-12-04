@@ -553,26 +553,31 @@ export const OFFICIAL_PURPLE_BRIEF_TEMPLATE: BriefSeccionItem[] = BRIEF_TEMPLATE
 // MOTOR GEMINI VERIFICADO & HELPERS TRANSVERSALES
 // =========================================================================
 const MODELS_FAST_JSON = [
-  'gemini-3-flash-preview',
-  'gemini-3.1-flash-lite-preview',
   'gemini-3.6-flash',
+  'gemini-3.5-flash',
   'gemini-3.5-flash-lite',
-  'gemini-flash-lite-latest'
+  'gemini-3.1-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3-flash-preview',
+  'gemini-3.1-flash-lite-preview'
 ];
 
 const MODELS_DEEP_QUOTE = [
-  'gemini-3-flash-preview',
   'gemini-3.6-flash',
-  'gemini-3.1-flash-lite-preview',
+  'gemini-3.5-flash',
   'gemini-3.5-flash-lite',
-  'gemini-flash-lite-latest'
+  'gemini-3.1-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3-flash-preview',
+  'gemini-3.1-flash-lite-preview'
 ];
 
 const AUDIO_STT_MODELS = [
-  'gemini-3-flash-preview',
   'gemini-3.6-flash',
+  'gemini-3.5-flash',
   'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite-preview'
+  'gemini-3.1-flash-lite',
+  'gemini-3-flash-preview'
 ];
 
 const GEMINI_ATTEMPT_TIMEOUT_MS = 20000;
