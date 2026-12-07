@@ -4773,6 +4773,46 @@ app.delete('/api/gantts/:id', authenticateToken, async (req, res) => {
 });
 
 // --- ENDPOINTS IMPRESIÓN ---
+const PURPLE_LOGO_DATA_URI: string = (() => {
+  const candidates = [
+    path.join(__dirname, '../assets/purple-logo.png'),
+    path.join(__dirname, '../../assets/purple-logo.png'),
+    path.join(process.cwd(), 'assets/purple-logo.png'),
+    path.join(process.cwd(), 'server/assets/purple-logo.png'),
+    path.join(process.cwd(), 'public/purple-logo.png'),
+    path.join(process.cwd(), '../public/purple-logo.png')
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        const b64 = fs.readFileSync(p).toString('base64');
+        return `data:image/png;base64,${b64}`;
+      }
+    } catch {}
+  }
+  return '';
+})();
+
+function inlinePurpleLogoInHtml(html: string | null | undefined): string | null | undefined {
+  if (!html || !PURPLE_LOGO_DATA_URI) return html;
+  return html
+    .replace(/https?:\/\/brandgeeks\.pe\/wp-content\/uploads\/[^"'\s>]*PurpleNEW-01[^"'\s>]*/gi, PURPLE_LOGO_DATA_URI)
+    .replace(/(["'])\/?(?:purple-logo\.png|PurpleNEW-01-_2_\.png)\1/gi, `$1${PURPLE_LOGO_DATA_URI}$1`);
+}
+
+function inlinePurpleLogoInPrintConfig(cfg: any) {
+  if (!cfg) return cfg;
+  return {
+    ...cfg,
+    headerHtml: inlinePurpleLogoInHtml(cfg.headerHtml),
+    footerHtml: inlinePurpleLogoInHtml(cfg.footerHtml),
+    ordenHeaderHtml: inlinePurpleLogoInHtml(cfg.ordenHeaderHtml),
+    ordenFooterHtml: inlinePurpleLogoInHtml(cfg.ordenFooterHtml),
+    pagoHeaderHtml: inlinePurpleLogoInHtml(cfg.pagoHeaderHtml),
+    pagoFooterHtml: inlinePurpleLogoInHtml(cfg.pagoFooterHtml)
+  };
+}
+
 const PRINT_SAFE_CONFIG_SELECT = {
   id: true,
   headerHtml: true,
@@ -4792,7 +4832,7 @@ app.get('/api/print/orden/:id', authenticateToken, async (req, res) => {
     prisma.proyecto.findUnique({ where: { id: o?.proyectoId } }),
     prisma.appConfig.findUnique({ where: { id: 'global' }, select: PRINT_SAFE_CONFIG_SELECT })
   ]);
-  res.json({ orden: o, proveedor: prov, cliente: cli, proyecto: proy, config: cfg });
+  res.json({ orden: o, proveedor: prov, cliente: cli, proyecto: proy, config: inlinePurpleLogoInPrintConfig(cfg) });
 });
 
 app.get('/api/print/pago/:id', authenticateToken, async (req, res) => {
@@ -4804,7 +4844,7 @@ app.get('/api/print/pago/:id', authenticateToken, async (req, res) => {
     prisma.proyecto.findUnique({ where: { id: p?.proyectoId } }),
     prisma.appConfig.findUnique({ where: { id: 'global' }, select: PRINT_SAFE_CONFIG_SELECT })
   ]);
-  res.json({ pago: p, orden: o, proveedor: prov, cliente: cli, proyecto: proy, config: cfg });
+  res.json({ pago: p, orden: o, proveedor: prov, cliente: cli, proyecto: proy, config: inlinePurpleLogoInPrintConfig(cfg) });
 });
 
 // --- EMAIL ---

@@ -296,6 +296,24 @@ export async function generatePdfFromUrl(
       );
     }
 
+    // Ensure all images inside the rendered document finish loading (up to 6s) before printing PDF
+    try {
+      await page.evaluate(async () => {
+        const imgs = Array.from(document.images || []);
+        await Promise.all(
+          imgs.map(
+            (img) =>
+              new Promise<void>((resolve) => {
+                if (img.complete) return resolve();
+                const timer = setTimeout(resolve, 6000);
+                img.addEventListener('load', () => { clearTimeout(timer); resolve(); }, { once: true });
+                img.addEventListener('error', () => { clearTimeout(timer); resolve(); }, { once: true });
+              })
+          )
+        );
+      });
+    } catch {}
+
     // Brief stabilization pause (300ms) for fonts/styles
     await new Promise(r => setTimeout(r, 300));
 

@@ -36,6 +36,9 @@ export function replaceDocumentVariables(rawHtml: string, vars: DocumentTemplate
     .replace(/\{\{TOTAL\}\}/gi, vars.total || '')
     .replace(/\{\{MONEDA\}\}/gi, vars.moneda || 'PEN');
 
+  // Normalize legacy external Purple logo URL to fast local asset (unless already inlined as data URI by backend print route)
+  res = res.replace(/https?:\/\/brandgeeks\.pe\/wp-content\/uploads\/[^"'\s>]*PurpleNEW-01[^"'\s>]*/gi, '/purple-logo.png');
+
   // Fallback regex for incomplete tags
   res = res.replace(/\{\{TITULO(_PAGO|_ORDEN)?\}?/gi, titulo);
   return res;
@@ -61,7 +64,7 @@ export const DEFAULT_ORDEN_VISUAL_CONFIG: VisualTemplateConfig = {
   empresaRuc: '20123456789',
   empresaDireccion: 'Calle Santa Isabel Nro. 236 Int. 602 Miraflores, Lima',
   empresaContacto: 'consultas@purplebtl.com | +51 (01) 234-5678',
-  logoUrl: 'https://brandgeeks.pe/wp-content/uploads/2026/06/PurpleNEW-01-1-1.png',
+  logoUrl: '/purple-logo.png',
   accentColor: '#7c3aed',
   terminos: [
     'Toda factura física o electrónica debe emitirse a nombre de PURPLE S.A.C. indicando el número de esta orden.',
@@ -81,7 +84,7 @@ export const DEFAULT_PAGO_VISUAL_CONFIG: VisualTemplateConfig = {
   empresaRuc: '20123456789',
   empresaDireccion: 'Calle Santa Isabel Nro. 236 Int. 602 Miraflores, Lima',
   empresaContacto: 'consultas@purplebtl.com | +51 (01) 234-5678',
-  logoUrl: 'https://brandgeeks.pe/wp-content/uploads/2026/06/PurpleNEW-01-1-1.png',
+  logoUrl: '/purple-logo.png',
   accentColor: '#7c3aed',
   terminos: [
     'El presente formato certifica la programación o ejecución del pago correspondiente a la orden de compra/servicio vinculada.',

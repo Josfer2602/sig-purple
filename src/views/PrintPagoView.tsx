@@ -20,10 +20,25 @@ export const PrintPagoView: React.FC<{ pagoId: string }> = ({ pagoId }) => {
         if (d.error) { setError(d.error); return; }
         setData(d);
         setTimeout(() => {
-          const div = document.createElement('div');
-          div.id = 'render-complete';
-          document.body.appendChild(div);
-        }, 800);
+          const imgs = Array.from(document.images || []);
+          Promise.all(
+            imgs.map(
+              (img) =>
+                new Promise<void>((resolve) => {
+                  if (img.complete) return resolve();
+                  const timer = setTimeout(resolve, 4500);
+                  img.addEventListener('load', () => { clearTimeout(timer); resolve(); }, { once: true });
+                  img.addEventListener('error', () => { clearTimeout(timer); resolve(); }, { once: true });
+                })
+            )
+          ).finally(() => {
+            if (!document.getElementById('render-complete')) {
+              const div = document.createElement('div');
+              div.id = 'render-complete';
+              document.body.appendChild(div);
+            }
+          });
+        }, 350);
       })
       .catch(e => setError(e.message));
   }, [pagoId]);
