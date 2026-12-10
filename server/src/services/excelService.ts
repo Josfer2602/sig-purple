@@ -244,6 +244,9 @@ export async function parseQuoteExcel(buffer: Buffer): Promise<{ metadata: any; 
                 const val5_str = col5 !== null && col5 !== undefined ? String(col5).trim() : '';
 
                 if (val2_str.toLowerCase().includes('sub') && normStr(val2_str).includes('item')) {
+                  if (!current_item_name && current_cat_name) {
+                    current_item_name = current_cat_name;
+                  }
                   collecting_subitems = true;
                   continue;
                 }
@@ -296,8 +299,28 @@ export async function parseQuoteExcel(buffer: Buffer): Promise<{ metadata: any; 
                   continue;
                 }
 
-                if (val2_str && col3 === null && col4 === null && col5 === null) {
-                  const next_val2 = getCellString(ws_det.getCell(r + 1, 2));
+                const cell2 = ws_det.getCell(r, 2);
+                const cell3 = ws_det.getCell(r, 3);
+                const cell4 = ws_det.getCell(r, 4);
+                const cell5 = ws_det.getCell(r, 5);
+                const isSameMaster = (c: any) =>
+                  Boolean(c.isMerged && c.master && cell2.master && c.master.address === cell2.master.address);
+
+                if (
+                  val2_str &&
+                  isNaN(Number(val2_str)) &&
+                  (col3 === null || isSameMaster(cell3)) &&
+                  (col4 === null || isSameMaster(cell4)) &&
+                  (col5 === null || isSameMaster(cell5))
+                ) {
+                  let next_val2 = '';
+                  for (let offset = 1; offset <= 2; offset++) {
+                    const candidate = getCellString(ws_det.getCell(r + offset, 2));
+                    if (candidate) {
+                      next_val2 = candidate;
+                      break;
+                    }
+                  }
                   if (next_val2.toLowerCase().includes('sub') && normStr(next_val2).includes('item')) {
                     current_item_name = val2_str;
                   } else {
